@@ -409,6 +409,7 @@ def process(item: dict, store: FtpStore | None) -> dict:
                 thumbnail(media[0], dest / "miniatura.jpg")
             upload_originals(work, item, meta, store)
             meta["stato"] = "estratta"
+            (dest / "errore.txt").unlink(missing_ok=True)  # A stale error from an earlier attempt would mislead the Scheda.
         except SessionLost:
             raise
         except Exception as exc:  # One broken link must not stop the batch.
