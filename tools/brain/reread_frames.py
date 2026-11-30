@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract  # noqa: E402
-from ftp_store import FtpStore  # noqa: E402
+from ftp_store import FtpStore  # noqa: E402,F401
 
 VIDEO_EXT = (".mp4", ".webm", ".mkv", ".mov")
 
@@ -46,13 +46,15 @@ def main() -> None:
     p.add_argument("--ids", type=Path, required=True, help="JSON list of catalog ids")
     a = p.parse_args()
     for i, cid in enumerate(json.loads(a.ids.read_text(encoding="utf-8")), 1):
-        store = FtpStore()  # Fresh connection per item: OCR of many frames outlasts the FTP idle timeout.
+        store = None
         try:
+            store = extract.reconnect()  # Fresh connection per item, waiting out short network drops.
             print(f"[{i}] {cid} +{reread(cid, store)}", flush=True)
         except Exception as exc:  # One unreadable item must not stop the rest.
             print(f"[{i}] {cid} errore {type(exc).__name__}: {exc}", flush=True)
         finally:
-            store.close()
+            if store:
+                store.close()
 
 
 if __name__ == "__main__":

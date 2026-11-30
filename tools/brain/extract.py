@@ -288,7 +288,11 @@ def render(url: str, work: Path, meta: dict) -> list[str]:
             ctx = pw.chromium.launch_persistent_context(str(IG_DIR / "profile"), channel="msedge", headless=headless)
             page = ctx.new_page()
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_timeout(6000 if headless else 10000)
+            page.wait_for_timeout(6000)
+            for _ in range(0 if headless else 20):  # The visible window waits until the anti-bot check lets it through.
+                if not is_challenge(page.title(), ""):
+                    break
+                page.wait_for_timeout(2000)
             for _ in range(15):  # Scrolling loads the sections that lazy pages (Notion, Substack) add on demand.
                 page.mouse.wheel(0, 3000)
                 page.wait_for_timeout(400)
