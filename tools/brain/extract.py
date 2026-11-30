@@ -239,12 +239,38 @@ def handle_web(url: str, work: Path, meta: dict) -> list[str]:
     return render(meta.get("final_url") or url, work, meta) if meta.get("avviso") else parts
 
 
+DOC_TYPES = {
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+}
+
+
+def saved_document(resp: requests.Response, work: Path) -> Path | None:
+    """Save the response to a file when the link serves a document instead of a web page."""
+    ctype = resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
+    suffix = DOC_TYPES.get(ctype) or (".pdf" if resp.content[:4] == b"%PDF" else None)
+    if suffix is None:
+        return None
+    name = Path(urlsplit(resp.url).path).name or "documento"
+    if not name.lower().endswith(suffix):
+        name += suffix
+    dest = work / "download" / name  # Outside the work root: handle_file copies it there.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(resp.content)
+    return dest
+
+
 def fetch_web(url: str, work: Path, meta: dict) -> list[str]:
     import trafilatura
 
     resp = requests.get(url, headers=UA, timeout=60)
     resp.raise_for_status()
     meta["final_url"] = resp.url
+    doc_file = saved_document(resp, work)
+    if doc_file is not None:
+        meta["kind"] = "file"
+        return handle_file(doc_file, work, meta)
     (work / "pagina.html").write_text(resp.text, encoding="utf-8")
     doc = trafilatura.bare_extraction(resp.text, url=resp.url, with_metadata=True)
     doc = doc.as_dict() if hasattr(doc, "as_dict") else (doc or {})
