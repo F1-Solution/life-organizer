@@ -42,3 +42,41 @@ def test_html_pages_are_left_to_the_web_extractor(tmp_path):
 def test_url_without_a_file_name_still_gets_one(tmp_path):
     doc = saved_document(FakeResponse("https://example.org/", b"%PDF-1.4", "application/pdf"), tmp_path)
     assert doc is not None and doc.name == "documento.pdf" and isinstance(doc, Path)
+
+
+def test_frame_times_spread_over_the_whole_clip_and_are_capped():
+    from extract import frame_times
+
+    assert frame_times(10.0) == [1.0, 3.0, 5.0, 7.0, 9.0]  # one frame every 2 s, centred in each slot
+    many = frame_times(600.0)
+    assert len(many) == 30 and many[0] < 20 and many[-1] > 580  # long clips are sampled evenly, not just their start
+    assert frame_times(0.0) == [0.0] and frame_times(None) == [0.0]  # unknown duration still reads one frame
+
+
+def test_frame_lines_drop_repeats_and_noise_keeping_first_appearance_order():
+    from extract import merge_frame_lines
+
+    frames = ["SocialEye\nfind leaks", "SocialEye\nfind leaks\n@user", "x\nSongscription", "socialeye"]
+    # Text that stays on screen across frames appears once; one-character OCR noise is dropped; case is ignored.
+    assert merge_frame_lines(frames) == ["SocialEye", "find leaks", "@user", "Songscription"]
+
+
+def test_frame_lines_merge_ocr_variants_of_the_same_caption():
+    from extract import merge_frame_lines
+
+    frames = ["Claude Code wrote all 27,000 lines. The 3D models,",
+              "ClaudeCode wrote all27,000 lines.The 3D models,",
+              "Claude Code wrote all 27,000 lines.The 3D modeIs,",
+              "Vibe Jam prize."]
+    # Spacing, punctuation and single misread letters do not make a new line.
+    assert merge_frame_lines(frames) == ["Claude Code wrote all 27,000 lines. The 3D models,", "Vibe Jam prize."]
+
+
+def test_anti_bot_pages_are_told_apart_from_real_content():
+    from extract import is_challenge
+
+    assert is_challenge("Just a moment...", "")
+    assert is_challenge("makerworld.com", "Verify you are human by completing the action below.")
+    # A long article that merely mentions the phrase is real content.
+    assert not is_challenge("Foldable stand", "Description " * 100 + "just a moment")
+    assert not is_challenge("10 Minute Mail", "Your inbox is ready")

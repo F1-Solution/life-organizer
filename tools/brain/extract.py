@@ -35,6 +35,7 @@ IG_DIR = Path(os.environ["USERPROFILE"]) / ".config" / "instagram-reader"
 COOKIES = IG_DIR / "cookies.txt"
 STAGE = Path(os.environ["USERPROFILE"]) / "second-brain-originali"  # Holds originals while no private FTP folder exists.
 VIDEO = {".mp4", ".webm", ".mkv", ".mov", ".m4a", ".mp3", ".opus", ".ogg", ".wav"}
+AUDIO = {".m4a", ".mp3", ".opus", ".ogg", ".wav"}
 IMAGE = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
 LOGIN_WALL = {"linkedin.com", "threads.com", "threads.net", "x.com", "twitter.com", "facebook.com"}
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36"}
@@ -117,14 +118,74 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+FRAME_STEP = 2.0  # Seconds between read frames: on-screen captions in reels last about that long.
+FRAME_CAP = 30
+SHORT_CLIP = 180  # Clips up to this length always get their frames read; longer ones only when the speech is thin.
+THIN_SPEECH = 200
+
+
+def frame_times(duration: float | None, step: float = FRAME_STEP, cap: int = FRAME_CAP) -> list[float]:
+    """Pick evenly spread instants to read, at most one per step and never more than cap."""
+    if not duration:
+        return [0.0]
+    n = min(cap, max(1, int(duration // step)))
+    slot = duration / n
+    return [round(slot * (i + 0.5), 1) for i in range(n)]
+
+
+def merge_frame_lines(frames: list[str], similar: float = 0.85) -> list[str]:
+    """Join the OCR of consecutive frames, keeping each caption once even when OCR reads it slightly differently."""
+    from difflib import SequenceMatcher
+
+    keys: list[str] = []
+    out = []
+    for text in frames:
+        for line in (raw.strip() for raw in text.splitlines()):
+            key = re.sub(r"[\W_]+", "", line.casefold())
+            if len(line) < 2 or not key or key in keys:
+                continue
+            if len(key) >= 8 and any(abs(len(k) - len(key)) <= len(key) // 4 and SequenceMatcher(None, k, key).ratio() >= similar
+                                     for k in keys):
+                continue
+            keys.append(key)
+            out.append(line)
+    return out
+
+
+def duration_of(path: Path) -> float | None:
+    run = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True)
+    try:
+        return float(run.stdout.strip())
+    except ValueError:
+        return None
+
+
+def frames_text(path: Path, duration: float | None) -> str:
+    """OCR the text shown on screen in a video (names of sites and tools that the speech often leaves out)."""
+    texts = []
+    for n, t in enumerate(frame_times(duration)):
+        img = path.with_name(f"{path.stem}-f{n}.png")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1", str(img)], check=False)
+        if img.exists():
+            texts.append(ocr(img))
+            img.unlink()
+    return "\n".join(merge_frame_lines(texts))
+
+
 def media_text(files: list[Path], meta: dict) -> list[str]:
-    """Transcribe audio/video and OCR images; returns the text parts in order."""
+    """Transcribe audio/video, read the on-screen text of short videos and OCR images; returns the text parts in order."""
     parts = []
     for f in files:
         ext = f.suffix.lower()
         if ext in VIDEO:
             text = transcribe(f)
             parts.append(f"## Trascrizione ({f.name})\n\n{text}")
+            duration = duration_of(f)
+            if ext not in AUDIO and ((duration or 0) <= SHORT_CLIP or len(text) < THIN_SPEECH):
+                screen = frames_text(f, duration)
+                if screen:
+                    parts.append(f"## Testo a schermo ({f.name})\n\n{screen}")
         elif ext in IMAGE:
             text = ocr(f)
             if text.strip():
@@ -210,20 +271,38 @@ def handle_github(url: str, work: Path, meta: dict) -> list[str]:
     return [f"## Descrizione\n\n{info.get('description') or ''}", f"## README\n\n{readme[:60000]}"]
 
 
+CHALLENGE = re.compile(r"just a moment|verify you are human|checking your browser|attention required|un momento", re.I)
+
+
+def is_challenge(title: str, text: str) -> bool:
+    """Tell an anti-bot check page (Cloudflare and similar) from the real content."""
+    return bool(CHALLENGE.search(title)) or (len(text) < 600 and bool(CHALLENGE.search(text)))
+
+
 def render(url: str, work: Path, meta: dict) -> list[str]:
     """Open the page in the dedicated Edge profile (logged-in sessions) and keep its visible text."""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
-        ctx = pw.chromium.launch_persistent_context(str(IG_DIR / "profile"), channel="msedge", headless=True)
-        page = ctx.new_page()
-        page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(6000)
-        text = page.evaluate("() => (document.querySelector('article') || document.querySelector('main') || document.body).innerText")
-        meta.update(final_url=page.url, title=meta.get("title") or page.title())
-        (work / "pagina.html").write_text(page.content(), encoding="utf-8")
-        ctx.close()
+        for headless in (True, False):  # Anti-bot checks block headless Edge but let a visible window through.
+            ctx = pw.chromium.launch_persistent_context(str(IG_DIR / "profile"), channel="msedge", headless=headless)
+            page = ctx.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(6000 if headless else 10000)
+            for _ in range(15):  # Scrolling loads the sections that lazy pages (Notion, Substack) add on demand.
+                page.mouse.wheel(0, 3000)
+                page.wait_for_timeout(400)
+            text = page.evaluate("() => (document.querySelector('article') || document.querySelector('main') || document.body).innerText")
+            title = page.title()
+            meta.update(final_url=page.url, title=meta.get("title") if meta.get("title") and not is_challenge(meta["title"], "") else title)
+            (work / "pagina.html").write_text(page.content(), encoding="utf-8")
+            ctx.close()
+            if not is_challenge(title, text):
+                break
     meta["resa_browser"] = True
+    if is_challenge(title, text):
+        meta["avviso"] = "verifica anti-bot non superata"
+        return [f"## Testo (pagina resa nel browser)\n\n{text[:60000]}"]
     if len(text) < 300:
         meta["avviso"] = "testo breve anche nel browser: serve login o contenuto rimosso"
     else:

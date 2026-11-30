@@ -35,16 +35,22 @@ def main() -> None:
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     svc = build("gmail", "v1", credentials=load_credentials(), cache_discovery=False)
     labels = {l["name"]: l["id"] for l in svc.users().labels().list(userId="me").execute()["labels"]}
+    for lab in plan:
+        if lab not in labels and lab not in args.skip:
+            print(f"{lab}: label to create")
+            if not args.dry_run:
+                labels[lab] = svc.users().labels().create(userId="me", body={"name": lab}).execute()["id"]
     existing = {json.dumps(f.get("criteria"), sort_keys=True)
                 for f in svc.users().settings().filters().list(userId="me").execute().get("filter", [])}
     for lab, g in plan.items():
         if lab in args.skip:
             continue
         remove = (["INBOX"] if g["archive"] else []) + (["UNREAD"] if g["read"] else [])
-        parts = chunks(g["senders"])
-        print(f"{lab}: {len(parts)} filters for {len(g['senders'])} senders, archive={g['archive']} read={g['read']}")
-        for crit in parts:
-            body = {"criteria": {"from": crit}, "action": {"addLabelIds": [labels[lab]], "removeLabelIds": remove}}
+        # A plan entry matches either its senders or, with "to", the address the mail was sent to (e.g. a +alias).
+        criteria = [{"to": g["to"]}] if g.get("to") else [{"from": c} for c in chunks(g["senders"])]
+        print(f"{lab}: {len(criteria)} filters {criteria if g.get('to') else ''}, archive={g['archive']} read={g['read']}")
+        for crit in criteria:
+            body = {"criteria": crit, "action": {"addLabelIds": [labels.get(lab, lab)], "removeLabelIds": remove}}
             if args.dry_run or json.dumps(body["criteria"], sort_keys=True) in existing:
                 continue
             svc.users().settings().filters().create(userId="me", body=body).execute()
