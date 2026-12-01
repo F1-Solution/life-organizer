@@ -16,7 +16,7 @@ VAULT = Path(os.environ.get("BRAIN_VAULT", "C:/ObsidianVault"))
 RUNS = ROOT / "data" / "brain" / "giornaliero"
 LOG = RUNS / "giornaliero.log"
 BRIEF = ROOT / "docs" / "brief-schede.md"
-SOURCE = "gmail-brain"
+SOURCES = {"gmail-brain", "obsidian-inbox"}
 
 
 def log(text: str) -> None:
@@ -40,7 +40,7 @@ def run(args: list[str], timeout: int, cwd: Path = ROOT) -> int:
 
 def source_items() -> list[str]:
     catalog = ROOT / "data" / "brain" / "catalog.jsonl"
-    return [r["id"] for r in map(json.loads, catalog.open(encoding="utf-8")) if SOURCE in r["fonti"]]
+    return [r["id"] for r in map(json.loads, catalog.open(encoding="utf-8")) if SOURCES & set(r["fonti"])]
 
 
 def extracted(cid: str) -> bool:
@@ -53,7 +53,7 @@ def has_scheda(cid: str) -> bool:
 
 
 AGENT_DIR = "_lavoro"  # Scratch folder inside the vault: the agent never sees the code repository.
-SKIP = {"Risorse", AGENT_DIR, ".obsidian"}
+SKIP = {"Risorse", AGENT_DIR, ".obsidian", "Inbox"}  # Inbox/ may receive new clips while the agent works.
 
 
 def agent_command(claude: str, prompt: str) -> list[str]:
@@ -105,9 +105,10 @@ def main() -> None:
     stamp = f"{datetime.now():%Y-%m-%d}"
     log("inizio")
     uv = tool("uv")
-    if run([uv, "run", "--quiet", "tools/gmail/brain_inbox.py", "--new-ids", str(RUNS / f"{stamp}-nuove.json")], timeout=900):
-        log("lettura della posta brain non riuscita: mi fermo")
-        return
+    captures = {"posta brain": "tools/gmail/brain_inbox.py", "Inbox/ del vault": "tools/brain/obsidian_inbox.py"}
+    for tag, (name, script) in zip(("posta", "inbox"), captures.items()):
+        if run([uv, "run", "--quiet", script, "--new-ids", str(RUNS / f"{stamp}-nuove-{tag}.json")], timeout=900):
+            log(f"lettura di {name} non riuscita: proseguo con le altre voci")
     # Items that failed on an earlier day are retried, so a site that was down does not stay lost.
     todo = [c for c in source_items() if not extracted(c)]
     if todo:

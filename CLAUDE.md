@@ -28,6 +28,7 @@ Cartella di lavoro per organizzare la posta e leggere calendari e chat dell'uten
 ## Struttura
 
 - `inbox/whatsapp/` — zip esportati da WhatsApp, ognuno estratto nella propria sottocartella.
+- `inbox/obsidian/<giorno>/` — note e file presi ogni giorno da `Inbox/` del vault (`tools/brain/obsidian_inbox.py`, lanciato dal job giornaliero), che così si svuota.
 - `data/telegram/<chat>/` — `messages.jsonl`, `media/`, `state.json` (lettura incrementale).
 - `output/` — report ed estrazioni, nome file con prefisso `AAAA-MM-GG`.
 - `tools/` — script; i segreti stanno fuori, in `%USERPROFILE%\.config\telegram-reader\` e `%USERPROFILE%\.config\instagram-reader\`.
