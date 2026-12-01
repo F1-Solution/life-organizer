@@ -344,6 +344,49 @@ def saved_document(resp: requests.Response, work: Path) -> Path | None:
     return dest
 
 
+def page_text(resp: requests.Response) -> str:
+    """Decode the page as UTF-8 when the server declares no charset, instead of requests' ISO-8859-1 default."""
+    if "charset=" in resp.headers.get("Content-Type", "").lower():
+        return resp.text
+    try:
+        return resp.content.decode("utf-8")
+    except UnicodeDecodeError:
+        return resp.content.decode(resp.apparent_encoding or "utf-8", errors="replace")
+
+
+FIGURE = re.compile(r"<figure\b([^>]*)>(.*?)</figure>", re.S | re.I)
+MEDIA = re.compile(r"<(img|picture|video|iframe)\b", re.I)
+
+
+def unwrap_text_figures(html: str) -> str:
+    """Turn figures without pictures (copyable prompts, code, quotes) into blockquotes, which trafilatura keeps."""
+    return FIGURE.sub(lambda m: m.group(0) if MEDIA.search(m.group(2)) else f"<blockquote{m.group(1)}>{m.group(2)}</blockquote>", html)
+
+
+GDOC = re.compile(r"^https://docs\.google\.com/document/d/([\w-]+)")
+
+
+def gdoc_export_url(url: str) -> str | None:
+    """Google Docs draw their text on a canvas: the plain-text export is the readable version."""
+    m = GDOC.match(url)
+    return f"https://docs.google.com/document/d/{m.group(1)}/export?format=txt" if m else None
+
+
+def handle_gdoc(url: str, work: Path, meta: dict) -> list[str]:
+    """Read a public Google Doc from its text export; private ones go through the browser as before."""
+    try:
+        resp = requests.get(gdoc_export_url(url), headers=UA, timeout=60)
+        ok = resp.status_code == 200 and resp.headers.get("Content-Type", "").startswith("text/plain")
+    except requests.RequestException:
+        ok = False
+    if not ok:
+        return handle_web(url, work, meta)
+    text = resp.content.decode("utf-8-sig", errors="replace").strip()
+    (work / "documento.txt").write_text(text, encoding="utf-8")
+    meta.update(final_url=url, title=next((line.strip() for line in text.splitlines() if line.strip()), None))
+    return [f"## Testo\n\n{text}"]
+
+
 def fetch_web(url: str, work: Path, meta: dict) -> list[str]:
     import trafilatura
 
@@ -354,10 +397,11 @@ def fetch_web(url: str, work: Path, meta: dict) -> list[str]:
     if doc_file is not None:
         meta["kind"] = "file"
         return handle_file(doc_file, work, meta)
-    (work / "pagina.html").write_text(resp.text, encoding="utf-8")
-    doc = trafilatura.bare_extraction(resp.text, url=resp.url, with_metadata=True)
+    html = page_text(resp)
+    (work / "pagina.html").write_text(html, encoding="utf-8")
+    doc = trafilatura.bare_extraction(html, url=resp.url, with_metadata=True)
     doc = doc.as_dict() if hasattr(doc, "as_dict") else (doc or {})
-    text = trafilatura.extract(resp.text, url=resp.url, output_format="markdown") or ""
+    text = trafilatura.extract(unwrap_text_figures(html), url=resp.url, output_format="markdown") or ""
     meta.update(title=doc.get("title"), author=doc.get("author"), published=doc.get("date"), description=doc.get("description"))
     if len(text) < 300:
         meta["avviso"] = "testo breve: pagina dinamica o dietro login"
@@ -483,6 +527,9 @@ def dispatch(item: dict, work: Path, meta: dict) -> list[str]:
     if host == "github.com" and len(urlsplit(url).path.strip("/").split("/")) >= 2:
         meta["kind"] = "repo"
         return handle_github(url, work, meta)
+    if gdoc_export_url(url):
+        meta["kind"] = "articolo"
+        return handle_gdoc(url, work, meta)
     meta["kind"] = "social" if host in LOGIN_WALL else "articolo"
     return handle_web(url, work, meta)
 
@@ -490,7 +537,7 @@ def dispatch(item: dict, work: Path, meta: dict) -> list[str]:
 def upload_originals(work: Path, item: dict, meta: dict, store: FtpStore | None) -> None:
     fonte = item["fonti"][0].replace("-file", "").replace("-dm", "")
     anno = (item.get("prima_data") or str(date.today()))[:4]
-    originals = [f for f in work.iterdir() if f.is_file() and f.suffix.lower() in VIDEO | IMAGE | {".pdf", ".html", ".docx", ".xlsx", ".zip"}]
+    originals = [f for f in work.iterdir() if f.is_file() and f.suffix.lower() in VIDEO | IMAGE | {".pdf", ".html", ".docx", ".xlsx", ".zip", ".txt"}]
     meta["ftp"], meta["hash"] = [], {}
     for f in originals:
         meta["hash"][f.name] = sha256(f)

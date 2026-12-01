@@ -80,3 +80,63 @@ def test_anti_bot_pages_are_told_apart_from_real_content():
     # A long article that merely mentions the phrase is real content.
     assert not is_challenge("Foldable stand", "Description " * 100 + "just a moment")
     assert not is_challenge("10 Minute Mail", "Your inbox is ready")
+
+
+class FakeTextResponse:
+    """The parts of requests.Response that page_text reads."""
+
+    def __init__(self, content: bytes, content_type: str) -> None:
+        self.content = content
+        self.headers = {"Content-Type": content_type}
+        self.encoding = content_type.split("charset=")[-1] if "charset=" in content_type else "ISO-8859-1"
+        self.apparent_encoding = "utf-8"
+
+    @property
+    def text(self) -> str:
+        return self.content.decode(self.encoding, errors="replace")
+
+
+def test_pages_without_a_declared_charset_keep_their_accents():
+    from extract import page_text
+
+    # requests falls back to ISO-8859-1 here, which turns "già" into "giÃ ".
+    resp = FakeTextResponse("<p>già fatto, perché</p>".encode("utf-8"), "text/html")
+    assert page_text(resp) == "<p>già fatto, perché</p>"
+
+
+def test_pages_without_a_charset_that_are_not_utf8_use_the_detected_encoding():
+    from extract import page_text
+
+    resp = FakeTextResponse("<p>già</p>".encode("cp1252"), "text/html")
+    resp.apparent_encoding = "cp1252"
+    assert page_text(resp) == "<p>già</p>"
+
+
+def test_a_declared_charset_is_respected():
+    from extract import page_text
+
+    resp = FakeTextResponse("<p>già</p>".encode("latin-1"), "text/html; charset=ISO-8859-1")
+    assert page_text(resp) == "<p>già</p>"
+
+
+def test_google_docs_links_map_to_their_plain_text_export():
+    from extract import gdoc_export_url
+
+    url = "https://docs.google.com/document/d/1Q_b-x9/edit?usp=drivesdk&ouid=1"
+    assert gdoc_export_url(url) == "https://docs.google.com/document/d/1Q_b-x9/export?format=txt"
+    assert gdoc_export_url("https://docs.google.com/spreadsheets/d/abc/edit") is None
+    assert gdoc_export_url("https://example.com/document/d/abc") is None
+
+
+def test_text_figures_such_as_copyable_prompts_survive_extraction():
+    from extract import unwrap_text_figures
+
+    html = (
+        '<p>Incolla:</p><figure class="prompt"><figcaption>Scrivi a Claude</figcaption>'
+        '<div>Avvia la mia app</div></figure>'
+        '<figure><img src="a.png"><figcaption>Foto</figcaption></figure>'
+    )
+    out = unwrap_text_figures(html)
+    assert '<blockquote class="prompt"><figcaption>Scrivi a Claude</figcaption><div>Avvia la mia app</div></blockquote>' in out
+    # Figures holding pictures are left as they are.
+    assert '<figure><img src="a.png"><figcaption>Foto</figcaption></figure>' in out
