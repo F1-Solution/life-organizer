@@ -26,3 +26,15 @@ def test_changes_outside_the_scheda_folder_are_reported(tmp_path: Path):
     (tmp_path / "_estratti" / "testo.md").write_text("cambiato", encoding="utf-8")
     (tmp_path / "Idee.md").write_text("nuovo", encoding="utf-8")
     assert unexpected_changes(before, snapshot(tmp_path, skip={"Risorse"})) == ["Idee.md", "_estratti/testo.md"]
+
+
+def test_a_scheda_is_found_even_when_its_all_digit_id_is_quoted(tmp_path: Path, monkeypatch):
+    import daily
+
+    (tmp_path / "Risorse").mkdir()
+    (tmp_path / "Risorse" / "base-871812.md").write_text('---\nid: "871812593556"\nurl: x\n---\n', encoding="utf-8")
+    (tmp_path / "Risorse" / "altra-eb40ed.md").write_text("---\nid: eb40edb5ed88\n---\n", encoding="utf-8")
+    monkeypatch.setattr(daily, "VAULT", tmp_path)
+    assert daily.has_scheda("871812593556")
+    assert daily.has_scheda("eb40edb5ed88")
+    assert not daily.has_scheda("eb40edb5ed89")

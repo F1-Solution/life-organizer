@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime
@@ -53,7 +54,9 @@ def extracted(cid: str) -> bool:
 
 
 def has_scheda(cid: str) -> bool:
-    return any(f"\nid: {cid}\n" in f.read_text(encoding="utf-8")[:200] for f in (VAULT / "Risorse").glob(f"*-{cid[:6]}.md"))
+    """YAML ids made only of digits are written quoted, so both spellings count."""
+    pattern = re.compile(rf'^id: "?{cid}"?\s*$', re.M)
+    return any(pattern.search(f.read_text(encoding="utf-8")[:200]) for f in (VAULT / "Risorse").glob(f"*-{cid[:6]}.md"))
 
 
 AGENT_DIR = "_lavoro"  # Scratch folder inside the vault: the agent never sees the code repository.

@@ -531,7 +531,35 @@ def dispatch(item: dict, work: Path, meta: dict) -> list[str]:
         meta["kind"] = "articolo"
         return handle_gdoc(url, work, meta)
     meta["kind"] = "social" if host in LOGIN_WALL else "articolo"
-    return handle_web(url, work, meta)
+    clip = clipped_text(item)
+    try:
+        parts = handle_web(url, work, meta)
+    except Exception:
+        if clip is None:
+            raise
+        parts = []
+        meta["avviso"] = "pagina non leggibile"
+    if clip is not None and meta.get("avviso"):  # The site blocked us, but the owner's browser saved the page.
+        meta.pop("avviso")
+        meta["testo_da"] = "copia del Web Clipper"
+        return [f"## Testo (copia salvata con il Web Clipper)\n\n{clip}"]
+    return parts
+
+
+CLIP_FRONT = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.S)
+
+
+def clipped_text(item: dict) -> str | None:
+    """Body of the note the Obsidian Web Clipper saved for this link, when it holds real content."""
+    for ctx in item.get("contesti", []):
+        if not isinstance(ctx, dict):  # Older catalog records keep plain-string contexts.
+            continue
+        path = ctx.get("path", "")
+        if ctx.get("fonte") == "obsidian-inbox" and path.endswith(".md") and (ROOT / path).exists():
+            body = CLIP_FRONT.sub("", (ROOT / path).read_text(encoding="utf-8", errors="replace"), count=1).strip()
+            if len(body) >= 300:
+                return body
+    return None
 
 
 def upload_originals(work: Path, item: dict, meta: dict, store: FtpStore | None) -> None:

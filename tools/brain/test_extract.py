@@ -140,3 +140,37 @@ def test_text_figures_such_as_copyable_prompts_survive_extraction():
     assert '<blockquote class="prompt"><figcaption>Scrivi a Claude</figcaption><div>Avvia la mia app</div></blockquote>' in out
     # Figures holding pictures are left as they are.
     assert '<figure><img src="a.png"><figcaption>Foto</figcaption></figure>' in out
+
+
+def clip_item(tmp_path, body: str) -> dict:
+    note = tmp_path / "inbox" / "obsidian" / "2026-12-02" / "clip.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(f'---\nsource: "https://blocked.example/a"\n---\n{body}', encoding="utf-8")
+    return {"url": "https://blocked.example/a", "fonti": ["obsidian-inbox"],
+            "contesti": [{"fonte": "obsidian-inbox", "path": "inbox/obsidian/2026-12-02/clip.md"}]}
+
+
+def test_a_page_that_blocks_automated_reading_uses_the_web_clipper_copy(tmp_path, monkeypatch):
+    import extract
+
+    monkeypatch.setattr(extract, "ROOT", tmp_path)
+    monkeypatch.setattr(extract, "handle_web", lambda url, work, meta: meta.update(avviso="verifica anti-bot non superata") or ["## Testo\n\nJust a moment"])
+    item = clip_item(tmp_path, "Articolo completo. " * 40)
+    meta: dict = {}
+    parts = extract.dispatch(item, tmp_path, meta)
+    assert parts[0].startswith("## Testo (copia salvata con il Web Clipper)") and "Articolo completo." in parts[0]
+    assert "source:" not in parts[0]
+    assert "avviso" not in meta and meta["testo_da"] == "copia del Web Clipper"
+
+
+def test_the_clipper_copy_is_ignored_when_the_page_reads_fine_or_the_copy_is_empty(tmp_path, monkeypatch):
+    import extract
+
+    monkeypatch.setattr(extract, "ROOT", tmp_path)
+    monkeypatch.setattr(extract, "handle_web", lambda url, work, meta: ["## Testo\n\npagina vera"])
+    item = clip_item(tmp_path, "Articolo completo. " * 40)
+    assert extract.dispatch(item, tmp_path, {}) == ["## Testo\n\npagina vera"]
+    monkeypatch.setattr(extract, "handle_web", lambda url, work, meta: meta.update(avviso="testo breve") or ["## Testo\n\npoco"])
+    (tmp_path / "inbox/obsidian/2026-12-02/clip.md").write_text("---\nsource: x\n---\nsolo il link", encoding="utf-8")
+    meta: dict = {}
+    assert extract.dispatch(item, tmp_path, meta) == ["## Testo\n\npoco"] and meta["avviso"] == "testo breve"
