@@ -16,7 +16,7 @@ VAULT = Path(os.environ.get("BRAIN_VAULT", "C:/ObsidianVault"))
 RUNS = ROOT / "data" / "brain" / "giornaliero"
 LOG = RUNS / "giornaliero.log"
 BRIEF = ROOT / "docs" / "brief-schede.md"
-SOURCES = {"gmail-brain", "obsidian-inbox"}
+SOURCES = {"gmail-brain", "obsidian-inbox", "instagram-dm"}
 
 
 def log(text: str) -> None:
@@ -32,7 +32,11 @@ def tool(name: str) -> str:
 
 
 def run(args: list[str], timeout: int, cwd: Path = ROOT) -> int:
-    done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    try:
+        done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log(f"  tempo scaduto dopo {timeout} s: {' '.join(Path(a).name for a in args[:4])}")
+        return 124
     for line in (done.stdout + done.stderr).strip().splitlines()[-15:]:
         log(f"  {line}")
     return done.returncode
@@ -105,9 +109,11 @@ def main() -> None:
     stamp = f"{datetime.now():%Y-%m-%d}"
     log("inizio")
     uv = tool("uv")
-    captures = {"posta brain": "tools/gmail/brain_inbox.py", "Inbox/ del vault": "tools/brain/obsidian_inbox.py"}
-    for tag, (name, script) in zip(("posta", "inbox"), captures.items()):
-        if run([uv, "run", "--quiet", script, "--new-ids", str(RUNS / f"{stamp}-nuove-{tag}.json")], timeout=900):
+    captures = [("posta", "posta brain", "tools/gmail/brain_inbox.py", 900),
+                ("inbox", "Inbox/ del vault", "tools/brain/obsidian_inbox.py", 900),
+                ("instagram", "DM Instagram dell'allowlist", "tools/instagram/ig_daily.py", 3600)]  # 15 threads with 30-90 s pauses.
+    for tag, name, script, timeout in captures:
+        if run([uv, "run", "--quiet", script, "--new-ids", str(RUNS / f"{stamp}-nuove-{tag}.json")], timeout=timeout):
             log(f"lettura di {name} non riuscita: proseguo con le altre voci")
     # Items that failed on an earlier day are retried, so a site that was down does not stay lost.
     todo = [c for c in source_items() if not extracted(c)]

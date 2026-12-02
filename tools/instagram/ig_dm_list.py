@@ -33,6 +33,22 @@ def parse(text: str) -> dict:
             "unread": "Unread" in lines}
 
 
+def read_inbox(page, max_scrolls: int = 80) -> list[dict]:  # noqa: ANN001
+    """Scroll the open Direct inbox to the end and return one row per thread, without opening any."""
+    page.goto("https://www.instagram.com/direct/inbox/")
+    page.wait_for_timeout(8000)
+    seen: dict[str, dict] = {}
+    for _ in range(max_scrolls):
+        res = page.evaluate(JS_ROWS)
+        for t in res["rows"]:
+            row = parse(t)
+            seen.setdefault(row["name"], row)
+        if res["end"]:
+            break
+        page.wait_for_timeout(2500)
+    return list(seen.values())
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, required=True)
@@ -41,20 +57,10 @@ def main() -> None:
     with sync_playwright() as pw:
         ctx = pw.chromium.launch_persistent_context(str(PROFILE), channel="msedge", headless=False)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto("https://www.instagram.com/direct/inbox/")
-        page.wait_for_timeout(8000)
-        seen: dict[str, dict] = {}
-        for _ in range(args.max_scrolls):
-            res = page.evaluate(JS_ROWS)
-            for t in res["rows"]:
-                row = parse(t)
-                seen.setdefault(row["name"], row)
-            if res["end"]:
-                break
-            page.wait_for_timeout(2500)
+        rows = read_inbox(page, args.max_scrolls)
         ctx.close()
-    args.out.write_text(json.dumps(list(seen.values()), ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"{len(seen)} threads, {sum(r['unread'] for r in seen.values())} unread")
+    args.out.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"{len(rows)} threads, {sum(r['unread'] for r in rows)} unread")
 
 
 if __name__ == "__main__":
